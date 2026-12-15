@@ -14,22 +14,47 @@ server {
     location = /config.json { try_files $uri =404; }
     location = /health.json { alias /var/lib/logos-dashboard/health.json; }
     client_max_body_size 1k;
-    location = /api/resolve {
-        limit_req zone=dashboard_jobs burst=2 nodelay;
-        limit_req_status 429;
-        proxy_read_timeout 250s;
-        proxy_pass http://127.0.0.1:8787;
-    }
-    location = /api/jobs {
-        limit_req zone=dashboard_jobs burst=2 nodelay;
-        limit_req_status 429;
-        proxy_pass http://127.0.0.1:8787;
-    }
-    location /api/jobs/ {
-        limit_conn dashboard_streams 4;
-        limit_rate 1m;
+{% for node in storage_hosts %}
+    location ^~ /rest/{{ node }}/api/storage/v1/ {
+        auth_basic "Storage REST";
+        auth_basic_user_file /etc/nginx/logos-rest.htpasswd;
+        proxy_set_header Authorization "";
+        client_max_body_size 1g;
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
         proxy_buffering off;
-        proxy_pass http://127.0.0.1:8787;
+        proxy_read_timeout 300s;
+        proxy_pass http://127.0.0.1:{{ hostvars[node].storage_proxy_port }}/api/storage/v1/;
+    }
+{% endfor %}
+    location ^~ /api/ {
+        auth_basic "Devnet node operators";
+        auth_basic_user_file /etc/nginx/logos-node-control.htpasswd;
+        proxy_set_header Authorization "";
+        location = /api/operator { try_files /index.html =404; }
+        location = /api/service {
+            limit_req zone=dashboard_jobs burst=2 nodelay;
+            limit_req_status 429;
+            proxy_read_timeout 335s;
+            proxy_pass http://127.0.0.1:8787;
+        }
+        location = /api/resolve {
+            limit_req zone=dashboard_jobs burst=2 nodelay;
+            limit_req_status 429;
+            proxy_read_timeout 250s;
+            proxy_pass http://127.0.0.1:8787;
+        }
+        location = /api/jobs {
+            limit_req zone=dashboard_jobs burst=2 nodelay;
+            limit_req_status 429;
+            proxy_pass http://127.0.0.1:8787;
+        }
+        location /api/jobs/ {
+            limit_conn dashboard_streams 4;
+            limit_rate 1m;
+            proxy_buffering off;
+            proxy_pass http://127.0.0.1:8787;
+        }
     }
     location / { return 404; }
 }

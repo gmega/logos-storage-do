@@ -137,30 +137,43 @@ resource "local_file" "ansible_inventory" {
 }
 
 # ---------------------------------------------------------------------------
-# Published objects. These only exist after Ansible has produced the artifacts
-# locally, so each upload is guarded by fileexists(): the first apply (before
-# provisioning) skips them, and the publish apply (after provisioning) uploads.
-# ---------------------------------------------------------------------------
+# Keep the existing [0] addresses even in a fresh checkout. Missing files
+# must never turn into a plan to delete published objects. Provisioning
+# targets the infrastructure first, before these files are generated.
 resource "digitalocean_spaces_bucket_object" "tcp_sprs_txt" {
-  count = fileexists(local.artifacts.tcp_txt) ? 1 : 0
+  count = 1
 
-  region       = var.region
-  bucket       = digitalocean_spaces_bucket.artifacts.name
-  key          = local.tcp_spr_key
-  source       = local.artifacts.tcp_txt
-  etag         = filemd5(local.artifacts.tcp_txt)
+  region = var.region
+  bucket = digitalocean_spaces_bucket.artifacts.name
+  key    = local.tcp_spr_key
+  source = local.artifacts.tcp_txt
+  etag   = try(filemd5(local.artifacts.tcp_txt), null)
+
+  lifecycle {
+    precondition {
+      condition     = fileexists(local.artifacts.tcp_txt)
+      error_message = "Missing published artifact. Run scripts/prepare.sh before planning an existing deployment."
+    }
+  }
   acl          = "public-read"
   content_type = "text/plain"
 }
 
 resource "digitalocean_spaces_bucket_object" "tcp_sprs_json" {
-  count = fileexists(local.artifacts.tcp_json) ? 1 : 0
+  count = 1
 
-  region       = var.region
-  bucket       = digitalocean_spaces_bucket.artifacts.name
-  key          = local.tcp_json_key
-  source       = local.artifacts.tcp_json
-  etag         = filemd5(local.artifacts.tcp_json)
+  region = var.region
+  bucket = digitalocean_spaces_bucket.artifacts.name
+  key    = local.tcp_json_key
+  source = local.artifacts.tcp_json
+  etag   = try(filemd5(local.artifacts.tcp_json), null)
+
+  lifecycle {
+    precondition {
+      condition     = fileexists(local.artifacts.tcp_json)
+      error_message = "Missing published artifact. Run scripts/prepare.sh before planning an existing deployment."
+    }
+  }
   acl          = "public-read"
   content_type = "application/json"
 }
@@ -168,12 +181,19 @@ resource "digitalocean_spaces_bucket_object" "tcp_sprs_json" {
 # Publish only after every node and the transfer check pass. Root metadata is
 # independent of the network namespace, so subsequent deploys can compare it.
 resource "digitalocean_spaces_bucket_object" "metadata" {
-  count        = fileexists("${path.module}/${var.artifacts_dir}/metadata.json") ? 1 : 0
-  region       = var.region
-  bucket       = digitalocean_spaces_bucket.artifacts.name
-  key          = "metadata.json"
-  source       = "${path.module}/${var.artifacts_dir}/metadata.json"
-  etag         = filemd5("${path.module}/${var.artifacts_dir}/metadata.json")
+  count  = 1
+  region = var.region
+  bucket = digitalocean_spaces_bucket.artifacts.name
+  key    = "metadata.json"
+  source = "${path.module}/${var.artifacts_dir}/metadata.json"
+  etag   = try(filemd5("${path.module}/${var.artifacts_dir}/metadata.json"), null)
+
+  lifecycle {
+    precondition {
+      condition     = fileexists("${path.module}/${var.artifacts_dir}/metadata.json")
+      error_message = "Missing published artifact. Run scripts/prepare.sh before planning an existing deployment."
+    }
+  }
   acl          = "public-read"
   content_type = "application/json"
 }

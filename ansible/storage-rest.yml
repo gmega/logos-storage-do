@@ -1,0 +1,124 @@
+---
+- name: Create a dedicated forwarding key on MP1
+  hosts: mp_bootstrap
+  gather_facts: false
+  tasks:
+    - name: Generate REST tunnel identity
+      ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/logos-rest
+      args:
+        creates: /root/.ssh/logos-rest
+    - name: Read public key
+      ansible.builtin.slurp:
+        src: /root/.ssh/logos-rest.pub
+      register: rest_key
+
+- name: Restrict MP1 forwarding to each REST listener
+  hosts: mp_followers:rs_nodes
+  gather_facts: false
+  tasks:
+    - name: Create unprivileged forwarding account
+      ansible.builtin.user:
+        name: logos-rest
+        home: /var/lib/logos-rest
+        system: true
+        create_home: true
+        shell: /usr/sbin/nologin
+    - name: Create key directory
+      ansible.builtin.file:
+        path: /var/lib/logos-rest/.ssh
+        state: directory
+        owner: logos-rest
+        mode: '0700'
+    - name: Allow only the REST destination from MP1 and deny shell sessions
+      vars:
+        gateway: "{{ hostvars[groups['mp_bootstrap'][0]] }}"
+      ansible.builtin.lineinfile:
+        path: /var/lib/logos-rest/.ssh/authorized_keys
+        create: true
+        owner: logos-rest
+        mode: '0600'
+        regexp: '.* logos-rest-forward$'
+        line: >-
+          restrict,port-forwarding,permitopen="127.0.0.1:{{ storage_api_port }}",permitlisten="localhost:1",from="{{ gateway.public_ip }}",command="/bin/false"
+          {{ (gateway.rest_key.content | b64decode).split()[0:2] | join(' ') }} logos-rest-forward
+
+- name: Forward storage APIs to MP1 over authenticated SSH
+  hosts: mp_bootstrap
+  gather_facts: false
+  vars:
+    remote_nodes: "{{ groups['mp_followers'] + groups['rs_nodes'] }}"
+  tasks:
+    - name: Pin SSH host keys obtained through Ansible
+      ansible.builtin.copy:
+        dest: /var/lib/logos-dashboard/known_hosts
+        owner: logos-dashboard
+        mode: '0600'
+        content: |
+          {% for host in groups['mp_nodes'] + groups['rs_nodes'] %}
+          {{ hostvars[host].public_ip }} {{ (hostvars[host].dashboard_host_key.content | b64decode).split()[0:2] | join(' ') }}
+          {% endfor %}
+    - name: Generate a separate REST password
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        openssl rand -hex 32 > /root/logos-rest-password.tmp
+        mv /root/logos-rest-password.tmp /root/logos-rest-password
+      args:
+        creates: /root/logos-rest-password
+      no_log: true
+    - name: Install REST Basic Auth hash
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        hash=$(openssl passwd -6 -stdin < /root/logos-rest-password)
+        printf 'storage:%s\n' "$hash" > /etc/nginx/logos-rest.htpasswd.tmp
+        chgrp www-data /etc/nginx/logos-rest.htpasswd.tmp
+        chmod 0640 /etc/nginx/logos-rest.htpasswd.tmp
+        mv /etc/nginx/logos-rest.htpasswd.tmp /etc/nginx/logos-rest.htpasswd
+      args:
+        creates: /etc/nginx/logos-rest.htpasswd
+      no_log: true
+    - name: Pin tunnel destinations and loopback ports
+      ansible.builtin.copy:
+        dest: /etc/logos-rest-ssh.conf
+        mode: '0600'
+        content: |
+          Host *
+            User logos-rest
+            IdentityFile /root/.ssh/logos-rest
+            IdentitiesOnly yes
+            BatchMode yes
+            ExitOnForwardFailure yes
+            ServerAliveInterval 15
+            ServerAliveCountMax 3
+            StrictHostKeyChecking yes
+            UserKnownHostsFile /var/lib/logos-dashboard/known_hosts
+          {% for node in remote_nodes %}
+          Host {{ node }}
+            HostName {{ hostvars[node].public_ip }}
+            LocalForward 127.0.0.1:{{ hostvars[node].storage_proxy_port }} 127.0.0.1:{{ storage_api_port }}
+          {% endfor %}
+    - name: Configure persistent loopback tunnels
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/logos-rest@.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Storage REST tunnel to %i
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          ExecStart=/usr/bin/ssh -NT -F /etc/logos-rest-ssh.conf %i
+          Restart=always
+          RestartSec=5
+          [Install]
+          WantedBy=multi-user.target
+    - name: Reload tunnel units
+      ansible.builtin.systemd:
+        daemon_reload: true
+    - name: Start tunnels
+      ansible.builtin.systemd:
+        name: "logos-rest@{{ item }}"
+        enabled: true
+        state: restarted
+      loop: "{{ remote_nodes }}"

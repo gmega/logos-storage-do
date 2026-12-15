@@ -11,9 +11,16 @@ ROOT="$(dirname "${HERE}")"
 
 # shellcheck disable=SC1091
 source "${HERE}/env.sh"
+if [[ "${1:-}" == "--delete-key" && "${SPACES_ACCESS_KEY_ID:-}" == "$AWS_ACCESS_KEY_ID" ]]; then
+  echo "Cannot revoke the key used by the state backend. Configure a separate state key first." >&2
+  exit 1
+fi
+source "${HERE}/deployment-lock.sh"
+acquire_deployment_lock
 
 cd "${ROOT}/terraform"
 terraform destroy -input=false -auto-approve
+release_deployment_lock
 
 if [[ "${1:-}" == "--delete-key" ]]; then
   export DIGITALOCEAN_ACCESS_TOKEN="${DIGITALOCEAN_ACCESS_TOKEN:-${DO_TOKEN:-}}"

@@ -15,6 +15,8 @@ mkdir -p "${ROOT}/artifacts"
 exec 9>"${ROOT}/artifacts/deploy.lock"
 flock -n 9 || { echo 'Another deployment is running' >&2; exit 1; }
 source "${HERE}/env.sh"
+source "${HERE}/deployment-lock.sh"
+acquire_deployment_lock
 source "${HERE}/conda.sh"
 cd "${ROOT}/terraform"
 terraform init -input=false
@@ -23,8 +25,10 @@ bucket_url=${BUCKET_URL:-$(printf '"https://${var.bucket_name}.${var.region}.dig
 python3 "${HERE}/resolve-release.py" --bucket-url "$bucket_url" \
   --output "${ROOT}/artifacts/release.json" "${force[@]}"
 # Duplicate-version refusal happens before any infrastructure or node mutation.
-"${HERE}/00-spaces-key.sh"
-source "${HERE}/env.sh"
+if [[ -z "${SPACES_ACCESS_KEY_ID:-}" ]]; then
+  "${HERE}/00-spaces-key.sh"
+  source "${HERE}/env.sh"
+fi
 # Infrastructure stage excludes generated objects so old local bootstrap records
 # cannot be published under the new namespace before provisioning finishes.
 terraform apply -input=false -auto-approve \
@@ -39,7 +43,9 @@ fi
 ansible-playbook dashboard-playbook.yml -e "$release_vars"
 # Publish current bootstrap records for external clients; keep the previous
 # successful global version until health/discovery/transfer verification passes.
-terraform -chdir="${ROOT}/terraform" apply -input=false -auto-approve
+terraform -chdir="${ROOT}/terraform" apply -input=false -auto-approve \
+  -target=digitalocean_spaces_bucket_object.tcp_sprs_json \
+  -target=digitalocean_spaces_bucket_object.tcp_sprs_txt
 spr_url=$(terraform -chdir="${ROOT}/terraform" output -raw tcp_sprs_json_url)
 ansible-playbook verify-playbook.yml -e "$release_vars" -e "artifact_url=${spr_url%/tcp-sprs.json}"
 dashboard_url=$(terraform -chdir="${ROOT}/terraform" output -raw dashboard_url)

@@ -61,6 +61,7 @@
   gather_facts: false
   tasks:
     - name: Load storage defaults
+      tags: [dashboard_names]
       ansible.builtin.include_vars: roles/storage_node/defaults/main.yml
     - name: Create node dashboard configuration directory
       ansible.builtin.file:
@@ -73,21 +74,53 @@
         mode: '0644'
         content: "{{ {'files': hostvars[groups['rs_nodes'][0]].dashboard_files, 'protected': inventory_hostname == groups['rs_nodes'][0]} | to_json }}"
     - name: Install restricted file command
+      tags: [dashboard_names]
       ansible.builtin.copy:
         src: ../dashboard/node-files.py
         dest: /opt/logos-dashboard/node-files.py
         mode: '0755'
-    - name: Publish the catalog names from RS-1
-      ansible.builtin.command:
-        argv:
-          - /opt/logos-dashboard/node-files.py
-          - publish
-          - "{{ 'Random 200MB' if item.id == 'random' else item.label }}"
-          - "{{ item.cid }}"
-      loop: "{{ hostvars[groups['rs_nodes'][0]].dashboard_files }}"
+    - name: Maintain catalog publications on the source node
       when: inventory_hostname == groups['rs_nodes'][0]
-      register: published_names
+      tags: [dashboard_names]
+      block:
+        - name: Install catalog name synchronization service
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/logos-dashboard-names.service
+            mode: '0644'
+            content: |
+              [Unit]
+              Description=Restore missing or outdated Logos catalog names
+              After=logoscore.service
+              [Service]
+              Type=oneshot
+              ExecCondition=/usr/bin/systemctl is-active --quiet logoscore.service
+              ExecStart=/opt/logos-dashboard/node-files.py sync-names
+              TimeoutStartSec=10min
+        - name: Install periodic name check
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/logos-dashboard-names.timer
+            mode: '0644'
+            content: |
+              [Unit]
+              Description=Check Logos catalog publications every minute
+              [Timer]
+              OnBootSec=30s
+              OnUnitInactiveSec=60s
+              AccuracySec=1s
+              [Install]
+              WantedBy=timers.target
+        - name: Enable automatic name checks
+          ansible.builtin.systemd:
+            name: logos-dashboard-names.timer
+            daemon_reload: true
+            enabled: true
+            state: started
+        - name: Synchronize names before collecting snapshots
+          ansible.builtin.systemd:
+            name: logos-dashboard-names.service
+            state: started
     - name: Install forced snapshot command
+      tags: [dashboard_names]
       ansible.builtin.template:
         src: roles/dashboard/templates/snapshot.sh.j2
         dest: /opt/logos/health-snapshot.sh
@@ -103,9 +136,13 @@
         create: true
         mode: '0600'
     - name: Read node SSH host public key
+      tags: [storage_rest]
       ansible.builtin.slurp:
         src: /etc/ssh/ssh_host_ed25519_key.pub
       register: dashboard_host_key
+
+- import_playbook: storage-rest.yml
+  tags: [storage_rest]
 
 - name: Install dashboard and periodic collector
   hosts: mp_bootstrap
@@ -116,12 +153,17 @@
         path: /opt/logos-dashboard
         state: directory
         mode: '0755'
+    - name: Install dashboard collector
+      tags: [dashboard_names]
+      ansible.builtin.copy:
+        src: ../dashboard/collector.py
+        dest: /opt/logos-dashboard/collector.py
+        mode: '0644'
     - name: Install dashboard application
       ansible.builtin.copy:
-        src: "../dashboard/{{ item }}"
-        dest: "/opt/logos-dashboard/{{ item }}"
+        src: ../dashboard/server.py
+        dest: /opt/logos-dashboard/server.py
         mode: '0644'
-      loop: [collector.py, server.py]
     - name: Publish the storage module config with this deployment's bootstrap records
       tags: [portal]
       ansible.builtin.copy:
@@ -142,6 +184,7 @@
         mode: '0644'
       loop: [index.html, join.html]
     - name: Write node list
+      tags: [dashboard_names]
       ansible.builtin.copy:
         dest: /opt/logos-dashboard/nodes.json
         mode: '0644'
@@ -152,37 +195,49 @@
           {{ {
             'name': host, 'ip': hostvars[host].public_ip, 'location': hostvars[host].node_location | default(''),
             'role': ('MP' if host in groups['mp_nodes'] else 'RS'),
-            'protected': publisher,
-            'names': (hostvars[host].published_names.results | map(attribute='stdout') | map('from_json') | list
-                      if publisher else [])
+            'protected': publisher
           } | to_json }}{{ ',' if not loop.last else '' }}
           {% endfor %}
           ]
-    - name: Pin SSH host keys obtained through Ansible
-      ansible.builtin.copy:
-        dest: /var/lib/logos-dashboard/known_hosts
-        owner: logos-dashboard
-        mode: '0600'
-        content: |
-          {% for host in groups['mp_nodes'] + groups['rs_nodes'] %}
-          {{ hostvars[host].public_ip }} {{ (hostvars[host].dashboard_host_key.content | b64decode).split()[0:2] | join(' ') }}
-          {% endfor %}
     - name: Remove obsolete basic authentication hash
       tags: [dashboard_access]
       ansible.builtin.file:
         path: /etc/nginx/logos-dashboard.htpasswd
         state: absent
+    - name: Generate the dashboard operator password on MP1
+      tags: [dashboard_access, portal, dashboard_tls, storage_rest]
+      ansible.builtin.shell: |
+        set -e
+        umask 077
+        openssl rand -base64 -out /root/logos-dashboard-operator-password.tmp 32
+        mv /root/logos-dashboard-operator-password.tmp /root/logos-dashboard-operator-password
+      args:
+        creates: /root/logos-dashboard-operator-password
+      no_log: true
+    - name: Install the nginx password hash for node controls
+      tags: [dashboard_access, portal, dashboard_tls, storage_rest]
+      ansible.builtin.shell: |
+        set -e
+        umask 077
+        hash=$(openssl passwd -6 -stdin < /root/logos-dashboard-operator-password)
+        printf 'operator:%s\n' "$hash" > /etc/nginx/logos-node-control.htpasswd.tmp
+        chgrp www-data /etc/nginx/logos-node-control.htpasswd.tmp
+        chmod 0640 /etc/nginx/logos-node-control.htpasswd.tmp
+        mv /etc/nginx/logos-node-control.htpasswd.tmp /etc/nginx/logos-node-control.htpasswd
+      args:
+        creates: /etc/nginx/logos-node-control.htpasswd
+      no_log: true
     - name: Configure public dashboard certificate
       tags: [dashboard_tls]
       ansible.builtin.import_tasks: dashboard-tls.yml
     - name: Install nginx virtual host
-      tags: [dashboard_access, portal, dashboard_tls]
+      tags: [dashboard_access, portal, dashboard_tls, storage_rest]
       ansible.builtin.template:
         src: roles/dashboard/templates/nginx.conf.j2
         dest: /etc/nginx/sites-enabled/logos-dashboard
         mode: '0644'
     - name: Validate nginx configuration
-      tags: [dashboard_access, portal, dashboard_tls]
+      tags: [dashboard_access, portal, dashboard_tls, storage_rest]
       ansible.builtin.command: nginx -t
       changed_when: false
     - name: Install collector service
@@ -248,6 +303,7 @@
         state: started
         daemon_reload: true
     - name: Collect initial snapshots
+      tags: [dashboard_names]
       ansible.builtin.systemd:
         name: logos-dashboard.service
         state: started
@@ -257,18 +313,33 @@
         name: nginx
         state: reloaded
     - name: Enable HTTPS dashboard
-      tags: [dashboard_access, dashboard_tls]
+      tags: [dashboard_access, dashboard_tls, storage_rest]
       ansible.builtin.systemd:
         name: nginx
         enabled: true
         state: reloaded
     - name: Confirm public dashboard endpoints are available
-      tags: [dashboard_access, portal, dashboard_tls]
+      tags: [dashboard_access, portal, dashboard_tls, storage_rest]
       ansible.builtin.uri:
         url: "https://{{ public_ip }}{{ item }}"
         validate_certs: true
         status_code: 200
       loop: ["/", "/join", "/health.json"]
+    - name: Verify dashboard operations require operator credentials
+      tags: [dashboard_access, portal, dashboard_tls, storage_rest]
+      ansible.builtin.uri:
+        url: "https://{{ public_ip }}{{ item.path }}"
+        method: "{{ item.method }}"
+        status_code: 401
+      loop:
+        - {method: GET, path: /api/operator}
+        - {method: POST, path: /api/service}
+        - {method: POST, path: /api/jobs}
+        - {method: POST, path: /api/resolve}
+        - {method: GET, path: /api/jobs/probe}
+        - {method: GET, path: /api/jobs/probe/content}
+      loop_control:
+        pause: 1
     - name: Verify the public module config uses the current bootstrap records
       tags: [portal]
       ansible.builtin.uri:
@@ -279,3 +350,19 @@
         join_config.status != 200 or
         join_config.json['bootstrap-node'] !=
         (lookup('file', playbook_dir + '/../artifacts/tcp-sprs.json') | from_json)
+
+    - name: Verify REST challenges and authenticated manifest lists
+      tags: [storage_rest]
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for node in {{ storage_hosts | map('quote') | join(' ') }}; do
+          url="https://{{ public_ip }}/rest/$node/api/storage/v1/data"
+          echo "Checking $node"
+          test "$(curl -qsS --max-time 15 -o /dev/null -w '%{http_code}' "$url")" = 401
+          printf 'user = "storage:%s"\n' "$(cat /root/logos-rest-password)" |
+            curl -q -K - -fsS --max-time 15 --retry 3 "$url" |
+            jq -e '.content | type == "array"' >/dev/null
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false

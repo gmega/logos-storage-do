@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Forced SSH command: catalogued file operations and read-only name resolution."""
+"""Forced SSH command for dashboard snapshots, node control, files and names."""
 import errno
 import fcntl
 import hashlib
@@ -78,11 +78,26 @@ def name_operation(method, args, expected):
         if terminal is not None:
             os.close(terminal)
 
-def publish(label, cid):
-    result = name_operation('namePublish', [label, cid, '0'], {'label': label, 'cid': cid})
-    if not result.get('nameKey'):
-        raise ValueError('Publisher returned an empty name CID')
-    print(json.dumps({'label': label, 'nameKey': result['nameKey']}))
+def catalog_names(config, sync=False):
+    """Only RS1 can publish. Snapshot reads never trigger writes."""
+    if not config['protected']:
+        raise ValueError('Only the catalog source publishes names')
+    desired = {('Random 200MB' if f['id'] == 'random' else f['label']): f['cid']
+               for f in config['files']}
+    records = {r['label']: r for r in call('nameList')}
+    names = []
+    for label, cid in desired.items():
+        record = records.get(label, {})
+        if record.get('cid') != cid or not record.get('nameKey'):
+            if not sync:
+                continue
+            if cid not in {m['cid'] for m in call('manifests')}:
+                raise RuntimeError(f'Missing source manifest for {label}')
+            record = name_operation('namePublish', [label, cid, '0'], {'label': label, 'cid': cid})
+            if not record.get('nameKey'):
+                raise RuntimeError(f'Publisher returned an empty name CID for {label}')
+        names.append({'label': label, 'nameKey': record['nameKey']})
+    return names
 
 def progress(phase, downloaded, total):
     print('PROGRESS ' + json.dumps({'phase': phase, 'nodeBytes': downloaded, 'totalBytes': total}),
@@ -93,6 +108,9 @@ def main():
     if not command:
         os.execv('/opt/logos/health-snapshot.sh', ['health-snapshot.sh'])
     parts = command.split()
+    if len(parts) == 2 and parts[0] == 'service' and parts[1] in ('start', 'stop'):
+        subprocess.run(['systemctl', parts[1], 'logoscore.service'], check=True, timeout=310)
+        return
     if len(parts) == 2 and parts[0] == 'resolve':
         key = parts[1]
         if not re.fullmatch(r'[A-Za-z0-9]{1,512}', key) or call('isNameKey', key) is not True:
@@ -145,8 +163,9 @@ def main():
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) == 4 and sys.argv[1] == 'publish':
-            publish(*sys.argv[2:])
+        if len(sys.argv) == 2 and sys.argv[1] in ('names', 'sync-names'):
+            config = json.loads((ROOT / 'files.json').read_text())
+            print(json.dumps(catalog_names(config, sync=sys.argv[1] == 'sync-names')))
         else:
             main()
     except Exception as error:

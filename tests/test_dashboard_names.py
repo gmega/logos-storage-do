@@ -42,3 +42,40 @@ class NameServiceTests(unittest.TestCase):
                 node.main()
             check.assert_called_once_with('isNameKey', 'dataset')
             lookup.assert_not_called()
+
+
+class CatalogNameTests(unittest.TestCase):
+    def setUp(self):
+        self.config = {'protected': True, 'files': [
+            {'id': 'random', 'label': 'Random file · 200 MiB', 'cid': 'file1'},
+            {'id': 'book', 'label': 'Farewell to Westphalia', 'cid': 'file2'},
+        ]}
+        self.random = {'label': 'Random 200MB', 'cid': 'file1', 'nameKey': 'key1'}
+        self.book = {'label': 'Farewell to Westphalia', 'cid': 'file2', 'nameKey': 'key2'}
+
+    def test_sync_after_upgrade_then_no_republication(self):
+        with patch.object(node, 'call', side_effect=[
+                [], [{'cid': 'file1'}], [{'cid': 'file2'}], [self.book, self.random]
+        ]), patch.object(node, 'name_operation', side_effect=[self.random, self.book]) as publish:
+            restored = node.catalog_names(self.config, sync=True)
+            self.assertEqual(node.catalog_names(self.config, sync=True), restored)
+            self.assertEqual(publish.call_count, 2)
+            self.assertEqual([n['nameKey'] for n in restored], ['key1', 'key2'])
+
+    def test_read_hides_wrong_target_and_unrelated_names_then_sync_repairs_one(self):
+        records = [self.random, dict(self.book, cid='old'), dict(self.book, label='other')]
+        with patch.object(node, 'call', side_effect=[records, records, [{'cid': 'file2'}]]), \
+                patch.object(node, 'name_operation', return_value=self.book) as publish:
+            self.assertEqual(node.catalog_names(self.config), [{'label': 'Random 200MB', 'nameKey': 'key1'}])
+            publish.assert_not_called()
+            node.catalog_names(self.config, sync=True)
+            publish.assert_called_once_with('namePublish', ['Farewell to Westphalia', 'file2', '0'],
+                                            {'label': 'Farewell to Westphalia', 'cid': 'file2'})
+
+    def test_never_publish_on_other_nodes_or_without_source_manifest(self):
+        with patch.object(node, 'call', return_value=[]), patch.object(node, 'name_operation') as publish:
+            with self.assertRaises(ValueError):
+                node.catalog_names(dict(self.config, protected=False), sync=True)
+            with self.assertRaises(RuntimeError):
+                node.catalog_names(self.config, sync=True)
+            publish.assert_not_called()

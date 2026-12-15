@@ -1,5 +1,21 @@
 terraform {
-  required_version = ">= 1.5"
+  required_version = ">= 1.10"
+
+  # Provisioned separately so tearing down the devnet cannot remove its state.
+  backend "s3" {
+    bucket = "logos-storage-terraform-state"
+    key    = "devnet/terraform.tfstate"
+    endpoints = {
+      s3 = "https://fra1.digitaloceanspaces.com"
+    }
+    region                      = "us-east-1"
+    use_lockfile                = true
+    skip_credentials_validation = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+    skip_region_validation      = true
+    skip_s3_checksum            = true
+  }
 
   required_providers {
     digitalocean = {

@@ -7,34 +7,43 @@
 <style>
 :root{color-scheme:dark;font:16px/1.55 system-ui,sans-serif;background:#10141d;color:#e8edf5}
 *{box-sizing:border-box}body{max-width:1040px;margin:auto;padding:36px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #344057;padding-bottom:20px}.brand{color:#a8bcde;font-size:.875rem;letter-spacing:.12em}a{color:#9dcaff}main{max-width:820px;margin:48px auto}h1{font-size:clamp(2rem,6vw,3rem);line-height:1.1;letter-spacing:-.04em;margin:0 0 12px}p{color:#bdcadc}section{background:#171e2a;border:1px solid #344057;border-radius:12px;padding:clamp(16px,3vw,28px);margin:24px 0}h2{font-size:1.2rem;margin:0}.heading{display:flex;align-items:center;justify-content:space-between;gap:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10141d;border-radius:8px;padding:16px;color:#d7e8ff}button,kbd{background:#202c40;border:1px solid #4b607e;border-radius:6px;color:inherit}button{font:inherit;cursor:pointer;padding:6px 14px}kbd{padding:1px 5px}button:focus-visible,a:focus-visible{outline:2px solid #9dcaff;outline-offset:3px}@media(max-width:600px){body{padding:18px}main{margin:30px auto}}
-.config-preview{max-height:22rem;overflow:auto}
+h2{font-size:1.5rem}h3{font-size:1.125rem;margin:0}
+.tui-step{border-top:1px solid #344057;padding-top:20px;margin-top:20px}
+.heading{flex-wrap:wrap}
+.config-preview{max-height:22rem;overflow:auto;white-space:pre}
 </style>
 </head>
 <body>
 <header><span class="brand">LOGOS / DEVNET PORTAL</span><a href="/">Network health</a></header>
 <main>
 <h1>Join Devnet</h1>
-<p>Run a Logos Storage node on your machine and try direct and Mix transfers on the private devnet.</p>
-<section>
-<div class="heading"><h2>Install on Linux x86-64</h2><button type="button" class="copy" hidden>Copy command</button></div>
+<p>Join the private devnet with the <a href="#simple-tui">terminal UI</a> or use the <a href="#module-config">config for your own storage module</a>.</p>
+<section id="simple-tui">
+<h2>Simple TUI</h2>
+<p>Choose the installer for your platform. It configures your node for the devnet and installs a terminal UI for starting the node and trying file transfers.</p>
+<div class="tui-step">
+<div class="heading"><h3>Install on Linux x86-64</h3><button type="button" class="copy" hidden>Copy command</button></div>
 <p>Run this command as your regular user. You’ll need Bash, curl, jq, tar, gzip, flock, and GNU coreutils.</p>
 <pre><code class="command">curl -fsSL https://logos-storage-network.fra1.digitaloceanspaces.com/v0.4/install-linux-x86_64.sh | bash</code></pre>
 <a href="https://logos-storage-network.fra1.digitaloceanspaces.com/v0.4/install-linux-x86_64.sh">View installer</a>
 <span class="feedback" role="status"></span>
-</section>
-<section>
-<div class="heading"><h2>Install on macOS · Apple Silicon</h2><button type="button" class="copy" hidden>Copy command</button></div>
+</div>
+<div class="tui-step">
+<div class="heading"><h3>Install on macOS · Apple Silicon</h3><button type="button" class="copy" hidden>Copy command</button></div>
 <p>Requires macOS 14 or newer and jq. If jq is missing, install it with <code>brew install jq</code>.</p>
 <pre><code class="command">curl -fsSL https://logos-storage-network.fra1.digitaloceanspaces.com/v0.4/install-macos-arm64.sh | bash</code></pre>
 <a href="https://logos-storage-network.fra1.digitaloceanspaces.com/v0.4/install-macos-arm64.sh">View installer</a>
 <span class="feedback" role="status"></span>
-</section>
-<h2>Start your node</h2>
+</div>
+<div class="tui-step">
+<h3>Start your node with the TUI</h3>
 <p>Run the launch command printed by the installer, then press <kbd>s</kbd> in the terminal UI. Your node uses the private devnet bootstrap records and listens on port <code>8090</code> by default.</p>
 <p>Watch discovery and connections in the status panel. Select a test file with <kbd>Tab</kbd>, then press <kbd>d</kbd> for a direct download or <kbd>m</kbd> for Mix.</p>
+</div>
+</section>
 <section id="module-config">
-<div class="heading"><h2>Storage module config</h2><button type="button" class="copy" hidden>Copy JSON</button></div>
-<p>Save this as <code>config.json</code> and pass it to the storage module’s <code>init</code> call before calling <code>start</code>. It uses this devnet’s bootstrap nodes, enables Mix, and listens on port <code>8090</code>.</p>
+<div class="heading"><h2>Config for your storage module</h2><button type="button" class="copy" hidden>Copy JSON</button></div>
+<p>If you run the storage module yourself, save this as <code>config.json</code> and pass it to <code>init</code> before calling <code>start</code>. It uses this devnet’s bootstrap nodes, enables Mix, and listens on port <code>8090</code>.</p>
 <pre class="config-preview" tabindex="0" aria-label="Storage module configuration" hidden><code class="command"></code></pre>
 <a href="/config.json" download="config.json">Download config.json</a>
 <span class="feedback" role="status"></span>
@@ -55,17 +64,16 @@ function enableCopy(section, label) {
     }
   };
 }
-for (const command of document.querySelectorAll('section:not(#module-config) .command')) {
-  enableCopy(command.closest('section'), 'Command');
+for (const command of document.querySelectorAll('#simple-tui .command')) {
+  enableCopy(command.closest('.tui-step'), 'Command');
 }
 async function showConfig() {
   const section = document.getElementById('module-config');
   try {
     const response = await fetch('/config.json');
     if (!response.ok) throw new Error();
-    const json = await response.text();
-    JSON.parse(json);
-    section.querySelector('code.command').textContent = json;
+    const config = await response.json();
+    section.querySelector('code.command').textContent = JSON.stringify(config, null, 2) + '\n';
     section.querySelector('pre').hidden = false;
     enableCopy(section, 'JSON');
   } catch {
