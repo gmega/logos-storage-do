@@ -18,11 +18,12 @@ LOCK = threading.Lock()
 NODES = {}
 FILES = {}
 RESOLVERS = threading.BoundedSemaphore(2)
+SERVICE_CHANGES = set()
 
-def ssh(node, action, file_id):
+def ssh(node, action, argument):
     return ['ssh', '-i', '/var/lib/logos-dashboard/id_ed25519', '-o', 'BatchMode=yes',
             '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=/var/lib/logos-dashboard/known_hosts',
-            '-o', 'ConnectTimeout=8', f'root@{NODES[node]["ip"]}', f'{action} {file_id}']
+            '-o', 'ConnectTimeout=8', f'root@{NODES[node]["ip"]}', f'{action} {argument}']
 
 def validate(data):
     node, file_id, action = data.get('node'), data.get('file'), data.get('action')
@@ -95,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        if self.path not in ('/api/jobs', '/api/resolve'):
+        if self.path not in ('/api/jobs', '/api/resolve', '/api/service'):
             return self.reply(404, {'error': 'Not found'})
         # Custom header + JSON require a same-origin browser request; no CORS allowed.
         if self.headers.get('X-Dashboard-Request') != '1' or self.headers.get('Content-Type') != 'application/json':
@@ -107,15 +108,22 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 1024:
                 raise ValueError('Invalid request size')
             data = json.loads(self.rfile.read(length))
-            if self.path == '/api/resolve':
+            if self.path == '/api/service':
+                node, action = data.get('node'), data.get('action')
+                if node not in NODES or action not in ('start', 'stop'):
+                    raise ValueError('Invalid service request')
+            elif self.path == '/api/resolve':
                 node, key = data.get('node'), data.get('nameKey')
                 if node not in NODES or NODES[node]['protected'] or not re.fullmatch(r'[A-Za-z0-9]{1,512}', key):
                     raise ValueError('Invalid node or name CID')
             else:
                 node, file_id, action = validate(data)
         except (ValueError, TypeError, AttributeError):
-            message = 'Invalid node or name CID' if self.path == '/api/resolve' else 'Invalid request or protected source node'
+            message = {'/api/service': 'Invalid node or service action',
+                       '/api/resolve': 'Invalid node or name CID'}.get(self.path, 'Invalid request or protected source node')
             return self.reply(400, {'error': message})
+        if self.path == '/api/service':
+            return self.change_service(node, action)
         if self.path == '/api/resolve':
             return self.resolve(node, key)
         with LOCK:
@@ -130,6 +138,24 @@ class Handler(BaseHTTPRequestHandler):
             JOBS[token] = dict(node=node, file=file_id, action=action, state='running', phase='connecting', nodeBytes=0, totalBytes=FILES[file_id]['size'], expires=time.time()+1800)
             threading.Thread(target=run_job, args=(token,), daemon=True).start()
         self.reply(202, {'id': token})
+
+    def change_service(self, node, action):
+        with LOCK:
+            if node in SERVICE_CHANGES:
+                return self.reply(409, {'error': 'A service change is already in progress on this node.'})
+            SERVICE_CHANGES.add(node)
+        try:
+            response = subprocess.run(ssh(node, 'service', action), capture_output=True, text=True, timeout=325)
+            if response.returncode:
+                return self.reply(502, {'error': response.stderr.strip()[-500:] or f'Could not {action} the node.'})
+            self.reply(200, {'service': 'active' if action == 'start' else 'inactive', 'changedAt': int(time.time())})
+        except subprocess.TimeoutExpired:
+            self.reply(504, {'error': 'Timed out waiting for the node. Check its next snapshot.'})
+        except OSError:
+            self.reply(502, {'error': 'Could not contact the node.'})
+        finally:
+            with LOCK:
+                SERVICE_CHANGES.remove(node)
 
     def resolve(self, node, key):
         if not RESOLVERS.acquire(blocking=False):

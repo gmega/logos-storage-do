@@ -47,3 +47,28 @@
         name: storage_node
         tasks_from: verify_transfer
       when: groups['rs_nodes'] | length >= 2
+
+- name: Check published names from a second node
+  hosts: mp_bootstrap
+  gather_facts: false
+  tags: [dashboard_names]
+  tasks:
+    - name: Resolve the dashboard name CIDs on MP1 and compare with the file catalog
+      ansible.builtin.shell: |
+        set -euo pipefail
+        snapshot=$(curl -fsS --max-time 15 "https://{{ public_ip }}/health.json")
+        names=$(jq -ce '[.nodes[] | select(.protected) | .names[]] | select(length == 2)' <<< "$snapshot")
+        for id in random book; do
+          file=$(jq -ce --arg id "$id" '.files[] | select(.id == $id)' <<< "$snapshot")
+          label=$(jq -er 'if .id == "random" then "Random 200MB" else .label end' <<< "$file")
+          key=$(jq -er --arg label "$label" '.[] | select(.label == $label) | .nameKey' <<< "$names")
+          SSH_ORIGINAL_COMMAND="resolve $key" /opt/logos-dashboard/node-files.py |
+            jq -e --arg cid "$(jq -er .cid <<< "$file")" '.cid == $cid and .cid != ""'
+        done
+      args:
+        executable: /bin/bash
+      register: name_check
+      changed_when: false
+      until: name_check.rc == 0
+      retries: 4
+      delay: 15

@@ -3,6 +3,14 @@
   ansible.builtin.command: systemctl is-active logoscore
   changed_when: false
 
+- name: Confirm REST only listens on IPv4 loopback
+  ansible.builtin.command: "ss -Hlnt sport = :{{ storage_api_port }}"
+  register: rest_listener
+  changed_when: false
+  failed_when: >-
+    rest_listener.stdout_lines | length != 1 or
+    rest_listener.stdout.split()[3] != '127.0.0.1:' ~ storage_api_port
+
 - name: Check the public TCP port is reachable from the controller
   ansible.builtin.wait_for:
     host: "{{ public_ip }}"

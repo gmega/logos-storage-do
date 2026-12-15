@@ -19,6 +19,9 @@ fi
 # Ansible lives in a dedicated conda env (never installed globally).
 # shellcheck disable=SC1091
 source "${HERE}/conda.sh"
+source "${HERE}/env.sh"
+source "${HERE}/deployment-lock.sh"
+acquire_deployment_lock
 
 cd "${ROOT}/ansible"
 ansible-playbook -i inventory.ini restart-playbook.yml

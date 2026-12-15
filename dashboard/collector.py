@@ -24,7 +24,7 @@ def discovery_ready(providers):
     )))
 
 def collect(node):
-    result = {**node, 'checkedAt': int(time.time()), 'ok': False}
+    result = {**node, 'names': [], 'checkedAt': int(time.time()), 'ok': False}
     try:
         command = ['ssh', '-i', '/var/lib/logos-dashboard/id_ed25519',
                    '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
@@ -34,6 +34,10 @@ def collect(node):
         snapshot = json.loads(response.stdout)
         result['manifests'] = snapshot.get('manifests', {}).get('result', {}).get('value')
         result.update(service=snapshot['service'], version=snapshot.get('version'))
+        if snapshot['service'] != 'active':
+            return result
+        if node.get('protected'):
+            result['names'] = snapshot.get('names', [])
         debug = snapshot['debug']['result']
         if not isinstance(debug, dict) or debug.get('success') is False:
             raise ValueError('debug call failed')

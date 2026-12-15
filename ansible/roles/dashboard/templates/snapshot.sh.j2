@@ -2,8 +2,16 @@
 set -uo pipefail
 service=$(systemctl is-active logoscore || true)
 version=$(cat /opt/logos/.storage-module-version 2>/dev/null || true)
+if [[ "$service" != active ]]; then
+  jq -n --arg service "$service" --arg version "$version" '{service:$service,version:$version}'
+  exit $?
+fi
 debug=$(timeout 15 {{ logos_bin }} --config-dir={{ logos_config_dir }} call storage_module debug) ||
   debug='{"result":{"success":false,"error":"Storage debug endpoint unavailable"}}'
 manifests=$(timeout 15 {{ logos_bin }} --config-dir={{ logos_config_dir }} call storage_module manifests) || manifests='{"result":{"success":false}}'
-jq -n --argjson manifests "$manifests" --arg service "$service" --arg version "$version" --argjson debug "$debug" \
-  '{service:$service,version:$version,debug:$debug,manifests:$manifests}'
+names='[]'
+{% if inventory_hostname == groups['rs_nodes'][0] %}
+names=$(timeout 5 /opt/logos-dashboard/node-files.py names) || names='[]'
+{% endif %}
+jq -n --argjson names "$names" --argjson manifests "$manifests" --arg service "$service" --arg version "$version" --argjson debug "$debug" \
+  '{service:$service,version:$version,debug:$debug,manifests:$manifests,names:$names}'

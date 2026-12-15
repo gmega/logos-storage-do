@@ -1,0 +1,5 @@
+---
+storage_api_port: 27643
+storage_hosts: "{{ groups['mp_nodes'] + groups['rs_nodes'] }}"
+# MP1 connects directly to its own API. Other nodes have one local SSH forward each.
+storage_proxy_port: "{{ storage_api_port + storage_hosts.index(inventory_hostname) }}"

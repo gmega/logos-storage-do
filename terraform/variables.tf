@@ -40,7 +40,7 @@ variable "rs_name_prefix" {
 }
 
 variable "ssh_key_name" {
-  description = "Name of an SSH key already registered in the DigitalOcean account. The matching private key must be usable unattended by Ansible (see ansible/ansible.cfg private_key_file)."
+  description = "Name of the DigitalOcean SSH key installed on new droplets. Set ANSIBLE_PRIVATE_KEY_FILE to the matching private key for initial provisioning."
   type        = string
   default     = "giulianos-public-key-2"
 }
